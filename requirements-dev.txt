@@ -14,8 +14,13 @@ coverage==7.6.10
 
 # Code quality
 mypy==1.14.1
-types-PyYAML==6.0.12.20260906
-types-requests==2.33.0.20260906
+# The newest stubs need Python 3.10+; on 3.9 (still supported and in the CI
+# matrix) pip failed to install the requirements, and fail-fast cancelled every
+# other CI job. Pin the last 3.9-compatible releases there.
+types-PyYAML==6.0.12.20260906; python_version != "3.9"
+types-PyYAML==6.0.12.20250915; python_version == "3.9"
+types-requests==2.33.0.20260906; python_version != "3.9"
+types-requests==2.32.4.20260107; python_version == "3.9"
 ruff==0.8.6
 
 # Security testing
