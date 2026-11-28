@@ -156,6 +156,30 @@ def _verify_file_hash(file_path: str, manifest_path: Optional[str] = None) -> bo
         return False
 
 
+def _sd_notify(state: str) -> bool:
+    """
+    Send a state notification (READY=1, WATCHDOG=1, STOPPING=1) to systemd.
+
+    The shipped unit is Type=notify with WatchdogSec, so systemd kills the
+    service if READY=1 never arrives or the watchdog pings stop. A no-op
+    returning False when not started by systemd (NOTIFY_SOCKET unset).
+    """
+    notify_socket = os.environ.get('NOTIFY_SOCKET')
+    if not notify_socket:
+        return False
+    import socket
+    if notify_socket.startswith('@'):  # abstract namespace socket
+        notify_socket = '\0' + notify_socket[1:]
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as sock:
+            sock.connect(notify_socket)
+            sock.sendall(state.encode('utf-8'))
+        return True
+    except OSError as e:
+        logger.warning(f"sd_notify({state!r}) failed: {e}")
+        return False
+
+
 def _load_api_server_module():
     """
     Load the API server module with pre-load hash verification.
@@ -1552,6 +1576,15 @@ class BoundaryDaemon:
         # Policy engine mode transition callback
         def on_mode_transition(old_mode: BoundaryMode, new_mode: BoundaryMode,
                               operator: Operator, reason: str):
+            # Leaving LOCKDOWN (PolicyEngine allows that only for a HUMAN
+            # operator) ends the lockdown a tripwire recorded; otherwise every
+            # recall/tool check keeps denying with "System in LOCKDOWN mode".
+            lockdown_released = False
+            if old_mode == BoundaryMode.LOCKDOWN and new_mode != BoundaryMode.LOCKDOWN:
+                lockdown_released = self.lockdown_manager.release_on_mode_exit(
+                    operator.value, reason
+                )
+
             self.event_logger.log_event(
                 EventType.MODE_CHANGE,
                 f"Transitioned from {old_mode.name} to {new_mode.name}: {reason}",
@@ -1559,7 +1592,8 @@ class BoundaryDaemon:
                     'old_mode': old_mode.name,
                     'new_mode': new_mode.name,
                     'operator': operator.value,
-                    'reason': reason
+                    'reason': reason,
+                    'lockdown_released': lockdown_released,
                 }
             )
             logger.info(f"Mode transition: {old_mode.name} → {new_mode.name} ({operator.value})")
@@ -2346,12 +2380,16 @@ class BoundaryDaemon:
             logger.info("Boundary Daemon running. Press Ctrl+C to stop.")
         logger.info("=" * 70)
 
+        # Tell systemd (Type=notify) that startup is complete
+        _sd_notify("READY=1")
+
     def stop(self):
         """Stop the boundary daemon"""
         if not self._running:
             return
 
         logger.info("Stopping Boundary Daemon...")
+        _sd_notify("STOPPING=1")
         self._running = False
         self._shutdown_event.set()
 
@@ -2585,6 +2623,16 @@ class BoundaryDaemon:
         health_check_interval = 10.0  # seconds
         last_health_check = time.time()
 
+        # systemd watchdog (WatchdogSec in the unit): ping at half the interval
+        watchdog_interval = None
+        try:
+            watchdog_usec = int(os.environ.get('WATCHDOG_USEC', '0'))
+            if watchdog_usec > 0:
+                watchdog_interval = watchdog_usec / 2_000_000
+        except ValueError:
+            logger.warning("Ignoring invalid WATCHDOG_USEC value")
+        last_watchdog_ping = 0.0
+
         while self._running and not self._shutdown_event.is_set():
             try:
                 if self._shutdown_requested:
@@ -2592,6 +2640,10 @@ class BoundaryDaemon:
                     break
 
                 current_time = time.time()
+
+                if watchdog_interval and current_time - last_watchdog_ping >= watchdog_interval:
+                    _sd_notify("WATCHDOG=1")
+                    last_watchdog_ping = current_time
 
                 # Periodic health check
                 if current_time - last_health_check >= health_check_interval:
@@ -4093,8 +4145,8 @@ class BoundaryDaemon:
             return {}
 
 
-def main():
-    """Main entry point"""
+def build_arg_parser():
+    """Command-line parser for `python -m daemon` / the boundary-daemon entry point."""
     import argparse
 
     parser = argparse.ArgumentParser(description='Boundary Daemon - Agent Smith')
@@ -4105,8 +4157,12 @@ def main():
                        help='Directory for log files')
     parser.add_argument('--dev-mode', action='store_true',
                        help='Development mode - relaxed integrity checks (NOT for production)')
+    return parser
 
-    args = parser.parse_args()
+
+def main():
+    """Main entry point"""
+    args = build_arg_parser().parse_args()
 
     # SECURITY: Check cryptography requirements before starting
     # Production requires the cryptography library; dev-mode allows bypass
@@ -4134,11 +4190,16 @@ def main():
                             dev_mode=args.dev_mode)
     daemon.start()
 
-    # Keep running until interrupted
+    # Keep running until SIGINT/SIGTERM. The daemon installs its own handlers,
+    # which only set _shutdown_requested (so Ctrl+C never raises
+    # KeyboardInterrupt); poll the flag so `kill`, `systemctl stop` and Ctrl+C
+    # run the orderly shutdown instead of being ignored until SIGKILL.
     try:
-        while True:
+        while not daemon._shutdown_requested:
             time.sleep(1)
     except KeyboardInterrupt:
+        pass
+    finally:
         daemon.stop()
 
 

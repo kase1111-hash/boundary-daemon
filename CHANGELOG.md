@@ -9,6 +9,62 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+Found by running the daemon end to end (CLI, real nftables, real signals) rather than through
+unit tests; each has a regression test in `tests/test_runtime_regressions.py`.
+
+- **The process enforcer seccomp-filtered the daemon itself.** Once the dict-to-profile fix below
+  made `apply()` reachable, every mode change from RESTRICTED up installed a filter denying
+  `clone`/`fork`/`execve` (and `socket`/`accept`/`sendmsg` from AIRGAP up) on whichever daemon thread
+  ran it. Filters are irreversible and inherited, so the daemon could no longer run `nft`/`iptables`
+  for later mode changes, LOCKDOWN included; `boundaryctl set-mode airgap` reported FAILED because
+  the API thread could not send its reply; the state monitor failed every sample with EPERM after a
+  tripwire; and the test suite run as root lost the ability to start subprocesses. The profile is
+  now written and validated for sandboxed workloads only (`get_active_seccomp_profile()`).
+- **A lockdown could never be released.** After any tripwire, `LockdownManager` stayed set (it had no
+  token verifier and nothing released it), so every recall/tool check answered "System in LOCKDOWN
+  mode" even after a human restored OPEN mode, until the daemon restarted. Leaving LOCKDOWN through
+  the policy engine (human operator only) now clears it. `CeremonyManager.override_lockdown()` and
+  `force_mode_change()` imported `Operator` from a top-level `policy_engine` module that cannot
+  import inside the package, so a completed ceremony always crashed; `override_lockdown()` also
+  ignored LOCKDOWN entered without a tripwire.
+- **Ctrl+C and SIGTERM did not stop `python -m daemon` / `boundary-daemon`.** The signal handlers only
+  set a flag that `main()` never read. `main()` now shuts down on it. `stop()` took 27-41s (monitor
+  threads were joined with 5s timeouts while sleeping) and now takes a few seconds: monitor loops
+  sleep with `daemon.utils.sleep.sleep_unless_stopped()`, which `stop()` interrupts and which,
+  unlike `Event.wait()` before Python 3.11, cannot be stretched by setting the clock back.
+- **Both systemd units crash-looped.** `systemd/boundary-daemon.service` passed `--config` and
+  `--enforcement-config`, which the daemon rejects (argparse exit 2), and `config/boundary-daemon.service`
+  ran `boundary_daemon.py` as a script (relative-import failure). The `Type=notify`/`WatchdogSec` unit
+  also never received `READY=1` or watchdog pings; the daemon now sends `READY`, `WATCHDOG` and
+  `STOPPING` when `NOTIFY_SOCKET`/`WATCHDOG_USEC` are set.
+- **False-positive LOCKDOWN from normal processes.** A process counted as a "shell escape" if its
+  command line contained `exec` or `eval` anywhere (every `/usr/libexec/*` daemon), so entering
+  AIRGAP on an ordinary machine locked down at once; only shells run with `-c` count now. The daemon
+  also flagged its own launch chain, so the documented `sudo python run_daemon.py` locked down at
+  startup and LOCKDOWN's process killer could terminate the daemon or its parents; the daemon's own
+  lineage is now excluded from both.
+- **Audit events silently dropped.** About 25 `log_event()` calls passed `data=`, string event types or
+  no details. Most swallowed the `TypeError`, losing tripwire, API-request, rate-limit, PII, DNS/ARP
+  block, firewall, persistence and SIEM audit records; others let it escape and broke the caller (an
+  API request that hit its rate limit, the PII filter's failed-auth lockout, DNS/ARP blocking, and
+  LOCKDOWN process termination, which aborted after the first kill). Authenticated state-changing API
+  requests (`set_mode`, token management) are now audit-logged with the token that made them; a test
+  checks every call site against `EventLogger.log_event()`.
+- **`boundaryctl verify` passed a forged log.** The API verified only the unkeyed SHA-256 chain, which
+  anyone who edits the log can re-link; it now also verifies the Ed25519 signatures.
+- **`boundaryctl` truncated replies at 4 KiB:** `status` failed during LOCKDOWN and `events` printed
+  "No events found". `status` now exits non-zero on errors.
+- **The COLDROOM USB baseline was frozen at daemon start,** so plugging or unplugging any USB device in
+  a lower mode tripped LOCKDOWN on entering COLDROOM. COLDROOM's HIGH hardware-trust requirement was
+  also applied to LOCKDOWN, recording "insufficient for LOCKDOWN mode" violations.
+- **`python -m daemon.security.daemon_integrity create` always failed** with "Path traversal detected"
+  for a relative `--manifest`, so the signed manifest that production startup requires could not be
+  created. The README quick start (`python daemon/boundary_daemon.py`, an `ImportError`) now uses
+  `python -m daemon --dev-mode`, explains API tokens, and documents creating the manifest.
+- **CI cancelled every test job.** `types-PyYAML==6.0.12.20260906` and `types-requests==2.33.0.20260906`
+  require Python 3.10, so the 3.9 job failed to install dependencies and fail-fast cancelled the
+  others before their tests ran; 3.9 now gets the last compatible stub releases.
+
 - **CI never ran past lint.** The ruff step failed on every recent run of `main`, so the type
   checker, the test suite and the security scans were never executed. Ruff now passes (243
   findings resolved), mypy passes with the `types-PyYAML`/`types-requests` stubs installed,

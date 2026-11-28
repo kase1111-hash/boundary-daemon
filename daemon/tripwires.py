@@ -158,8 +158,9 @@ class TripwireSystem:
                 try:
                     from .event_logger import EventType
                     self._event_logger.log_event(
-                        event_type=EventType.VIOLATION,
-                        data={
+                        EventType.VIOLATION,
+                        f"Tripwire system locked after {current_attempts} failed auth attempts",
+                        metadata={
                             'event': 'tripwire_locked',
                             'reason': 'excessive_failed_auth_attempts',
                             'attempts': current_attempts,
@@ -252,8 +253,9 @@ class TripwireSystem:
                 try:
                     from .event_logger import EventType
                     self._event_logger.log_event(
-                        event_type=EventType.POLICY_DECISION,
-                        data={
+                        EventType.POLICY_DECISION,
+                        f"Tripwire monitoring disabled: {reason}",
+                        metadata={
                             'event': 'tripwire_disabled',
                             'reason': reason,
                             'timestamp': datetime.utcnow().isoformat() + "Z"
@@ -306,6 +308,13 @@ class TripwireSystem:
                 self._previous_mode = current_mode
                 self._previous_network_state = env_state.network
                 # Don't return early - still check for obvious violations!
+
+            # The COLDROOM USB check watches for changes *while in* COLDROOM, so
+            # the baseline follows the attached devices until COLDROOM is
+            # entered. (Freezing it at daemon start made any USB change in a
+            # lower mode trip LOCKDOWN the moment COLDROOM was entered.)
+            if current_mode < BoundaryMode.COLDROOM:
+                self._baseline_usb_devices = env_state.usb_devices.copy()
 
             # Check all violation types and collect all that fire
             checks = [
@@ -438,6 +447,12 @@ class TripwireSystem:
         """Check for hardware trust degradation"""
         from .state_monitor import HardwareTrust
 
+        # LOCKDOWN has no hardware-trust requirement of its own; the `>=`
+        # comparisons below would otherwise apply COLDROOM's HIGH requirement
+        # and record "insufficient for LOCKDOWN mode" on every check.
+        if mode == BoundaryMode.LOCKDOWN:
+            return None
+
         # COLDROOM: require HIGH trust (MEDIUM is insufficient)
         if mode >= BoundaryMode.COLDROOM:
             if env_state.hardware_trust in (HardwareTrust.LOW, HardwareTrust.MEDIUM):
@@ -550,8 +565,9 @@ class TripwireSystem:
                 try:
                     from .event_logger import EventType
                     self._event_logger.log_event(
-                        event_type=EventType.TRIPWIRE,
-                        data={
+                        EventType.TRIPWIRE,
+                        f"Tripwire violation {violation_type.value}: {details}",
+                        metadata={
                             'violation_id': violation.violation_id,
                             'violation_type': violation_type.value,
                             'details': details,
@@ -624,8 +640,9 @@ class TripwireSystem:
                 try:
                     from .event_logger import EventType
                     self._event_logger.log_event(
-                        event_type=EventType.POLICY_DECISION,
-                        data={
+                        EventType.POLICY_DECISION,
+                        f"Cleared {violation_count} tripwire violations: {reason}",
+                        metadata={
                             'event': 'tripwire_violations_cleared',
                             'reason': reason,
                             'violations_cleared': violation_count,
@@ -846,6 +863,27 @@ class LockdownManager:
 
             self._in_lockdown = False
             logger.info(f"Lockdown released by {operator}. Reason: {reason}")
+            return True
+
+    def release_on_mode_exit(self, operator: str, reason: str) -> bool:
+        """
+        Clear the lockdown record after the policy engine has left LOCKDOWN mode.
+
+        The daemon calls this from its mode-transition callback. PolicyEngine
+        only lets a HUMAN operator leave LOCKDOWN (an API token with SET_MODE
+        capability, or a completed override ceremony), so the authorization
+        has already happened at that layer. Without this, the record stayed set
+        and every recall/tool check kept answering "System in LOCKDOWN mode"
+        after the mode had been restored, until the daemon was restarted.
+
+        Returns:
+            True if a lockdown record was cleared
+        """
+        with self._lock:
+            if not self._in_lockdown:
+                return False
+            self._in_lockdown = False
+            logger.warning(f"Lockdown released by {operator}. Reason: {reason}")
             return True
 
 

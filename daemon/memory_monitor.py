@@ -15,6 +15,7 @@ import gc
 import os
 import time
 import threading
+from .utils.sleep import sleep_unless_stopped
 import logging
 import tracemalloc
 from dataclasses import dataclass, field
@@ -517,6 +518,7 @@ class MemoryMonitor:
 
         # State
         self._running = False
+        self._stop_event = threading.Event()  # set by stop() to wake the loop
         self._thread: Optional[threading.Thread] = None
         self._lock = threading.Lock()
 
@@ -584,6 +586,7 @@ class MemoryMonitor:
             return
 
         self._running = True
+        self._stop_event.clear()
         self._thread = threading.Thread(target=self._monitor_loop, daemon=True)
         self._thread.start()
         logger.info(f"Memory monitor started (interval: {self.config.sample_interval}s)")
@@ -597,6 +600,7 @@ class MemoryMonitor:
     def stop(self):
         """Stop memory monitoring and release resources."""
         self._running = False
+        self._stop_event.set()
         if self._thread:
             self._thread.join(timeout=5.0)
 
@@ -638,11 +642,11 @@ class MemoryMonitor:
                 # Check debug mode auto-disable timer
                 self._check_debug_auto_disable()
 
-                time.sleep(self.config.sample_interval)
+                sleep_unless_stopped(self._stop_event, self.config.sample_interval)
 
             except (psutil.NoSuchProcess, psutil.AccessDenied, OSError) as e:
                 logger.error(f"Error in memory monitor loop: {e}")
-                time.sleep(self.config.sample_interval)
+                sleep_unless_stopped(self._stop_event, self.config.sample_interval)
 
     def _check_debug_auto_disable(self):
         """Check if debug mode should be auto-disabled"""

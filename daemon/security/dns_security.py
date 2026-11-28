@@ -802,8 +802,9 @@ class DNSSecurityMonitor:
             try:
                 from ..event_logger import EventType
                 self._event_logger.log_event(
-                    event_type=EventType.VIOLATION,
-                    data={
+                    EventType.VIOLATION,
+                    f"DNS domain blocked: {domain} ({reason}, action {action})",
+                    metadata={
                         'event': 'dns_domain_blocked',
                         'domain': domain,
                         'reason': reason,
@@ -822,8 +823,9 @@ class DNSSecurityMonitor:
             try:
                 from ..event_logger import EventType
                 self._event_logger.log_event(
-                    event_type=EventType.POLICY_DECISION,
-                    data={
+                    EventType.POLICY_DECISION,
+                    f"DNS domain unblocked: {domain}",
+                    metadata={
                         'event': 'dns_domain_unblocked',
                         'domain': domain,
                         'timestamp': datetime.utcnow().isoformat() + "Z"

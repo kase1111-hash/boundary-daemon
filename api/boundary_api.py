@@ -58,6 +58,9 @@ class BoundaryAPIServer:
     Unix socket API server for boundary daemon.
     Provides authenticated API with capability-based access control.
 
+    Authenticated commands in AUDITED_COMMANDS are recorded in the event log
+    (command, token, outcome).
+
     Authentication:
         All requests must include a 'token' field with a valid API token.
         Tokens are created using the 'create_token' command or authctl CLI.
@@ -66,6 +69,12 @@ class BoundaryAPIServer:
         Each token is rate-limited to prevent abuse.
         Default: 100 requests per 60 seconds.
     """
+
+    # State-changing commands whose requests are audit-logged
+    AUDITED_COMMANDS = frozenset({
+        'set_mode', 'create_token', 'revoke_token', 'create_tui_token',
+        'toggle_memory_debug',
+    })
 
     def __init__(
         self,
@@ -375,24 +384,14 @@ class BoundaryAPIServer:
                 'auth_error': True,
             }
 
-        # Log authenticated request (if we have event logger)
-        if token and hasattr(self.daemon, 'event_logger'):
-            try:
-                from daemon.event_logger import EventType
-                self.daemon.event_logger.log_event(
-                    event_type=EventType.API_REQUEST,
-                    data={
-                        'command': command,
-                        'token_id': token.token_id,
-                        'token_name': token.name,
-                    }
-                )
-            except Exception as log_err:
-                # Don't fail request on logging error, but record for debugging
-                logger.debug(f"API request logging failed: {log_err}")
-
-        # Process command and get response
-        response = self._dispatch_command(command, params, token)
+        # Process command and get response. State-changing requests are
+        # audit-logged even if the handler raises.
+        response: Dict[str, Any] = {}
+        try:
+            response = self._dispatch_command(command, params, token)
+        finally:
+            if token and command in self.AUDITED_COMMANDS:
+                self._audit_request(command, token, bool(response.get('success')))
 
         # Add rate limit headers to response
         if token:
@@ -401,6 +400,34 @@ class BoundaryAPIServer:
             )
 
         return response
+
+    def _audit_request(self, command: str, token: Any, succeeded: bool) -> None:
+        """
+        Record a state-changing request, the token that made it and its outcome.
+
+        Read-only queries are not logged: the TUIs poll several of them every
+        2s, which would add ~170k events/day to the signed hash chain, and
+        policy decisions (check_*) are already logged by the daemon itself.
+        """
+        event_logger = getattr(self.daemon, 'event_logger', None)
+        if event_logger is None:
+            return
+        try:
+            from daemon.event_logger import EventType
+            event_logger.log_event(
+                EventType.API_REQUEST,
+                f"API {command} by token '{token.name}': "
+                f"{'succeeded' if succeeded else 'failed'}",
+                metadata={
+                    'command': command,
+                    'token_id': token.token_id,
+                    'token_name': token.name,
+                    'success': succeeded,
+                }
+            )
+        except Exception as log_err:
+            # Don't fail the request on a logging error, but make it visible
+            logger.error(f"API request audit logging failed: {log_err}")
 
     def _dispatch_command(
         self,
@@ -933,32 +960,39 @@ class BoundaryAPIServer:
         """Log SIEM connection state change event."""
         if self.daemon and hasattr(self.daemon, 'event_logger'):
             try:
+                from daemon.event_logger import EventType
                 client_str = f" (client: {client_info})" if client_info else ""
                 if state == 'disconnected':
                     self.daemon.event_logger.log_event(
-                        event_type='siem_disconnected',
-                        severity='warning',
-                        description=f'SIEM ingestion client disconnected{client_str} - no requests for {int(self._ingestion_timeout)}s',
-                        data={'client': client_info, 'timeout': self._ingestion_timeout}
+                        EventType.ALERT,
+                        f'SIEM ingestion client disconnected{client_str} - '
+                        f'no requests for {int(self._ingestion_timeout)}s',
+                        metadata={'event': 'siem_disconnected', 'severity': 'warning',
+                                  'client': client_info, 'timeout': self._ingestion_timeout}
                     )
                 else:
                     self.daemon.event_logger.log_event(
-                        event_type='siem_connected',
-                        severity='info',
-                        description=f'SIEM ingestion client connected{client_str}',
-                        data={'client': client_info}
+                        EventType.INFO,
+                        f'SIEM ingestion client connected{client_str}',
+                        metadata={'event': 'siem_connected', 'severity': 'info',
+                                  'client': client_info}
                     )
-            except Exception:
-                pass  # Don't fail on logging errors
+            except Exception as e:
+                logger.error(f"Failed to log SIEM connection event: {e}")
 
     def _handle_verify_log(self) -> Dict[str, Any]:
-        """Verify event log integrity"""
+        """Verify event log integrity (hash chain, plus signatures when signed logging is on)."""
         try:
-            is_valid, error = self.daemon.event_logger.verify_chain()
+            # The hash chain alone is unkeyed SHA-256: anyone who edits the log
+            # can re-link it, so verify_chain() still passes. Only the Ed25519
+            # signatures make tampering detectable, so use the daemon's full
+            # check, which verifies both when signed logging is enabled.
+            is_valid, message = self.daemon.verify_log_integrity()
             return {
                 'success': True,
                 'valid': is_valid,
-                'error': error
+                'error': None if is_valid else message,
+                'message': message,
             }
         except (AttributeError, IOError, OSError, json.JSONDecodeError) as e:
             # Event logger not available or log file access/parsing error
@@ -1755,11 +1789,20 @@ class BoundaryAPIClient:
             # Send request
             sock.sendall(json.dumps(request).encode('utf-8'))
 
-            # Receive response
-            data = sock.recv(4096)
-            response = json.loads(data.decode('utf-8'))
-
+            # Receive response. The server writes one JSON document and then
+            # closes the connection, so read until EOF: a single recv(4096)
+            # truncated larger replies (status during LOCKDOWN, get_events),
+            # which then failed to parse - get_events reported "No events".
+            chunks = []
+            while True:
+                chunk = sock.recv(65536)
+                if not chunk:
+                    break
+                chunks.append(chunk)
             sock.close()
+            if not chunks:
+                return {'success': False, 'error': 'Daemon closed the connection without a response'}
+            response = json.loads(b''.join(chunks).decode('utf-8'))
             return response
 
         except FileNotFoundError:
@@ -1870,6 +1913,8 @@ class BoundaryAPIClient:
         response = self._send_request('get_events', params)
 
         if not response.get('success'):
+            # Keep the list contract, but don't let a failure pass as "no events"
+            logger.warning(f"get_events failed: {response.get('error', 'unknown error')}")
             return []
 
         return response.get('events', [])

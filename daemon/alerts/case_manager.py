@@ -699,10 +699,12 @@ class CaseManager:
 
         # Log to event logger
         if self.event_logger:
+            from ..event_logger import EventType
             self.event_logger.log_event(
-                event_type="CASE_CREATED",
-                details=f"Case {case.case_id} created: {case.title}",
-                metadata={'case_id': case.case_id, 'severity': case.severity.name},
+                EventType.ALERT,
+                f"Case {case.case_id} created: {case.title}",
+                metadata={'event': 'case_created', 'case_id': case.case_id,
+                          'severity': case.severity.name},
             )
 
         logger.info(f"Created case {case.case_id}: {case.title}")

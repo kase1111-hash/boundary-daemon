@@ -679,8 +679,9 @@ class FirewallManager:
             try:
                 from daemon.event_logger import EventType
                 self._event_logger.log_event(
-                    event_type=EventType.NETWORK_ACTIVITY,
-                    data={
+                    EventType.NETWORK_ACTIVITY,
+                    f"Firewall {event_type}",
+                    metadata={
                         'firewall_event': event_type,
                         **data,
                     }

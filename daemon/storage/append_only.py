@@ -385,8 +385,9 @@ class AppendOnlyStorage:
                             # Note: This requires event logger to be passed to config
                             if hasattr(self, '_event_logger') and self._event_logger:
                                 self._event_logger.log_event(
-                                    event_type=EventType.SECURITY_VIOLATION,
-                                    data={
+                                    EventType.SECURITY_VIOLATION,
+                                    f"Syslog TLS verification disabled for {config.host}:{config.port}",
+                                    metadata={
                                         'violation_type': 'insecure_tls_config',
                                         'host': config.host,
                                         'port': config.port,

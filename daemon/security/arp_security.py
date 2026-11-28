@@ -652,8 +652,9 @@ class ARPSecurityMonitor:
             try:
                 from ..event_logger import EventType
                 self._event_logger.log_event(
-                    event_type=EventType.VIOLATION,
-                    data={
+                    EventType.VIOLATION,
+                    f"ARP: IP blocked: {ip} ({reason})",
+                    metadata={
                         'event': 'arp_ip_blocked',
                         'ip': ip,
                         'reason': reason,
@@ -669,8 +670,9 @@ class ARPSecurityMonitor:
             try:
                 from ..event_logger import EventType
                 self._event_logger.log_event(
-                    event_type=EventType.POLICY_DECISION,
-                    data={
+                    EventType.POLICY_DECISION,
+                    f"ARP: IP unblocked: {ip}",
+                    metadata={
                         'event': 'arp_ip_unblocked',
                         'ip': ip,
                         'timestamp': datetime.utcnow().isoformat() + "Z"

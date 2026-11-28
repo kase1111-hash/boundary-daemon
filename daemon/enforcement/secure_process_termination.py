@@ -333,6 +333,14 @@ class SecureProcessTerminator:
         Returns:
             (is_essential, reason)
         """
+        # Never terminate this daemon or the processes that launched it (sudo,
+        # a service wrapper, init): LOCKDOWN must not kill the enforcer itself.
+        # Checked first because the daemon may itself match a suspicious
+        # pattern, e.g. a deleted interpreter after a package upgrade.
+        from ..utils.process_lineage import own_process_lineage
+        if process_info.pid in own_process_lineage():
+            return True, "Boundary daemon process or one of its ancestors"
+
         # Check by name
         if process_info.name in self.ESSENTIAL_PROCESSES:
             return True, f"Essential process by name: {process_info.name}"
@@ -577,12 +585,16 @@ class SecureProcessTerminator:
         # Log to event logger
         if self._event_logger:
             try:
+                from ..event_logger import EventType
+                record = attempt.to_dict()
                 self._event_logger.log_event(
-                    event_type='PROCESS_TERMINATION',
-                    data=attempt.to_dict(),
+                    EventType.ENFORCEMENT,
+                    f"Process termination {record['result']}: PID {record['pid']} "
+                    f"({record['process_name']}), reason {record['reason']}",
+                    metadata={'action': 'process_termination', **record},
                 )
-            except (OSError, RuntimeError):
-                pass
+            except Exception as e:  # audit failure must not abort enforcement
+                logger.error(f"Failed to audit-log process termination: {e}")
 
     def find_processes_by_criteria(
         self,

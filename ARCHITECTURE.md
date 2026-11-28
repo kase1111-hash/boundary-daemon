@@ -1100,7 +1100,7 @@ The daemon includes optional enforcement modules that CAN provide hard enforceme
 ```bash
 # Enable network enforcement (requires root)
 export BOUNDARY_NETWORK_ENFORCE=1
-sudo python daemon/boundary_daemon.py
+sudo python -m daemon
 
 # This will:
 # - Install iptables/nftables rules on mode transitions
@@ -1113,7 +1113,7 @@ sudo python daemon/boundary_daemon.py
 ```bash
 # Enable USB enforcement (requires root)
 export BOUNDARY_USB_ENFORCE=1
-sudo python daemon/boundary_daemon.py
+sudo python -m daemon
 
 # This will:
 # - Install udev rules to block USB devices
@@ -1126,7 +1126,7 @@ sudo python daemon/boundary_daemon.py
 ```bash
 # Enable process enforcement (requires root + container runtime)
 export BOUNDARY_PROCESS_ENFORCE=1
-sudo python daemon/boundary_daemon.py
+sudo python -m daemon
 
 # This will:
 # - Apply seccomp-bpf filters to managed processes
@@ -1305,7 +1305,7 @@ Any modification to Event 2 changes its hash, breaking the chain for Event 3.
 
 ```bash
 # Run daemon as root for chattr support
-sudo python daemon/boundary_daemon.py
+sudo python -m daemon
 
 # Files are created with secure permissions by default:
 # - Log files: 0o600 (owner read/write)

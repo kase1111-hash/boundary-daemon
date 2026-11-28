@@ -223,6 +223,12 @@ class PolicyEngine:
             self._boundary_state.last_transition = datetime.utcnow().isoformat() + "Z"
             self._boundary_state.operator = operator
 
+            # COLDROOM compatibility watches for USB changes made *in* COLDROOM:
+            # re-baseline on entry instead of reusing a stale set from an
+            # earlier COLDROOM session.
+            if new_mode == BoundaryMode.COLDROOM and old_mode != BoundaryMode.COLDROOM:
+                self._baseline_usb_devices = None
+
             # Snapshot callbacks under lock
             with self._callback_lock:
                 callbacks = list(self._transition_callbacks.values())
