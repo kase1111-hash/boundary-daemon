@@ -15,6 +15,7 @@ Features:
 import os
 import time
 import threading
+from .utils.sleep import sleep_unless_stopped
 import logging
 from dataclasses import dataclass, field
 from typing import Optional, Dict, List, Callable, Any
@@ -225,6 +226,7 @@ class ResourceMonitor:
 
         # State
         self._running = False
+        self._stop_event = threading.Event()  # set by stop() to wake the loop
         self._thread: Optional[threading.Thread] = None
         self._lock = threading.Lock()
 
@@ -293,6 +295,7 @@ class ResourceMonitor:
             return
 
         self._running = True
+        self._stop_event.clear()
         self._thread = threading.Thread(target=self._monitor_loop, daemon=True)
         self._thread.start()
         logger.info(f"Resource monitor started (interval: {self.config.sample_interval}s)")
@@ -300,6 +303,7 @@ class ResourceMonitor:
     def stop(self):
         """Stop resource monitoring and release resources."""
         self._running = False
+        self._stop_event.set()
         if self._thread:
             self._thread.join(timeout=5.0)
         self._history.clear()
@@ -341,11 +345,11 @@ class ResourceMonitor:
                 # Export metrics
                 self._export_metrics(snapshot)
 
-                time.sleep(self.config.sample_interval)
+                sleep_unless_stopped(self._stop_event, self.config.sample_interval)
 
             except (psutil.NoSuchProcess, psutil.AccessDenied, OSError) as e:
                 logger.error(f"Error in resource monitor loop: {e}")
-                time.sleep(self.config.sample_interval)
+                sleep_unless_stopped(self._stop_event, self.config.sample_interval)
 
     def _take_snapshot(self) -> ResourceSnapshot:
         """Take a resource snapshot"""

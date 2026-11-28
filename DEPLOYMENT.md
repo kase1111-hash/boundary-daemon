@@ -99,6 +99,9 @@ export BOUNDARY_CLUSTER_SECRET_MAX_AGE_DAYS=30
 - [ ] Health/metrics endpoints bound to localhost
 - [ ] Cluster secret rotation configured
 - [ ] Dev dependencies are NOT installed in the deployment image
+- [ ] Signed integrity manifest generated for the deployed code (the daemon
+      refuses to start without one unless `--dev-mode` is set; see README,
+      "Production integrity manifest")
 
 ### Pre-production
 

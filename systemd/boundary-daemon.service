@@ -65,11 +65,10 @@ Environment="BOUNDARY_USB_ENFORCE=1"
 Environment="BOUNDARY_PROCESS_ENFORCE=1"
 Environment="BOUNDARY_PERSIST_PROTECTIONS=1"
 
-# Start daemon with enforcement enabled
+# Start daemon with enforcement enabled. Only flags the daemon accepts may be
+# passed: an unknown flag makes argparse exit 2 and systemd restart-loop.
 ExecStart=/usr/bin/python3 -m daemon.boundary_daemon \
     --mode=trusted \
-    --config=/etc/boundary-daemon/boundary.conf \
-    --enforcement-config=/etc/boundary-daemon/enforcement.conf \
     --log-dir=/var/log/boundary-daemon
 
 # Graceful shutdown

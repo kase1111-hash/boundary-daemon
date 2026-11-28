@@ -429,13 +429,17 @@ class ProtectionPersistenceManager:
             return
 
         try:
-            # Map to actual EventType if available
+            from ..event_logger import EventType
+            # Tampering with the persisted state is a violation; the rest are
+            # routine enforcement bookkeeping.
+            et = EventType.VIOLATION if event_type == 'state_tamper_detected' else EventType.ENFORCEMENT
             self._event_logger.log_event(
-                event_type=event_type,
-                data=data,
+                et,
+                f"Protection persistence: {event_type}",
+                metadata={'event': event_type, **data},
             )
-        except (AttributeError, TypeError):
-            pass
+        except Exception as e:
+            logger.error(f"Failed to log protection event {event_type}: {e}")
 
     def persist_protection(
         self,

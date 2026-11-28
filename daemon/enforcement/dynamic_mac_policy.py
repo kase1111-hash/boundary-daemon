@@ -979,8 +979,9 @@ class DynamicMACPolicyManager:
             if from_mode:
                 metadata['from_mode'] = from_mode
 
+            from ..event_logger import EventType
             self._event_logger.log_event(
-                'MODE_CHANGE',
+                EventType.ENFORCEMENT,
                 f"MAC policy {action}: {mode}",
                 metadata=metadata,
             )

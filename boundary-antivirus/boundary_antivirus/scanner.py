@@ -2902,8 +2902,9 @@ class AntivirusScanner:
             try:
                 from ..event_logger import EventType
                 self.event_logger.log_event(
-                    event_type=EventType.VIOLATION,
-                    data={
+                    EventType.VIOLATION,
+                    f"Antivirus enforcement: {action}",
+                    metadata={
                         'event': f'antivirus_{action}',
                         'details': details,
                         'timestamp': datetime.utcnow().isoformat() + "Z"

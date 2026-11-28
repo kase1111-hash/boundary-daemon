@@ -23,7 +23,7 @@ import struct
 import syslog
 import tempfile
 import threading
-import time
+from .utils.sleep import sleep_unless_stopped
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -590,6 +590,7 @@ class RedundantEventLogger:
         self._backends: Dict[LogBackendType, LogBackend] = {}
         self._lock = threading.Lock()
         self._running = False
+        self._stop_event = threading.Event()  # set by stop() to wake the loop
         self._health_thread: Optional[threading.Thread] = None
 
         # Statistics
@@ -857,6 +858,7 @@ class RedundantEventLogger:
             return
 
         self._running = True
+        self._stop_event.clear()
         self._health_thread = threading.Thread(
             target=self._health_loop,
             daemon=True,
@@ -867,6 +869,7 @@ class RedundantEventLogger:
     def stop_health_monitoring(self):
         """Stop health monitoring."""
         self._running = False
+        self._stop_event.set()
         if self._health_thread:
             self._health_thread.join(timeout=5.0)
 
@@ -874,7 +877,7 @@ class RedundantEventLogger:
         """Background health check loop."""
         while self._running:
             try:
-                time.sleep(self.config.health_check_interval)
+                sleep_unless_stopped(self._stop_event, self.config.health_check_interval)
 
                 if not self._running:
                     break

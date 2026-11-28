@@ -389,7 +389,11 @@ class TokenManager:
             if requests_in_window is not None:
                 data['requests_in_window'] = requests_in_window
 
-            self._event_logger.log_event(event_type=et, data=data)
+            who = f" for token '{token_name or token_id}'" if (token_name or token_id) else ""
+            what = f" on command '{command}'" if command else ""
+            self._event_logger.log_event(
+                et, f"API rate limit ({event_type}){who}{what}", metadata=data,
+            )
         except (ImportError, AttributeError, IOError) as e:
             # ImportError: event_logger module unavailable
             # AttributeError: log_event method missing

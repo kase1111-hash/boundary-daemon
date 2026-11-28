@@ -16,8 +16,9 @@ Group=root
 # Working directory
 WorkingDirectory=/opt/boundary-daemon
 
-# Start the daemon
-ExecStart=/usr/bin/python3 /opt/boundary-daemon/daemon/boundary_daemon.py \
+# Start the daemon. It must run as a package module (-m): executing
+# daemon/boundary_daemon.py as a script fails on its relative imports.
+ExecStart=/usr/bin/python3 -m daemon \
     --mode=open \
     --log-dir=/var/log/boundary-daemon
 

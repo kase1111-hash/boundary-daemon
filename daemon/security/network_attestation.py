@@ -22,6 +22,7 @@ import re
 import socket
 import subprocess
 import threading
+from ..utils.sleep import sleep_unless_stopped
 import time
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -187,6 +188,7 @@ class NetworkAttestor:
 
         self._lock = threading.RLock()
         self._running = False
+        self._stop_event = threading.Event()  # set by stop() to wake the loop
         self._monitor_thread: Optional[threading.Thread] = None
 
         # Current state
@@ -208,6 +210,7 @@ class NetworkAttestor:
             return
 
         self._running = True
+        self._stop_event.clear()
 
         # Initial check
         self._current_result = self.check_network()
@@ -228,6 +231,7 @@ class NetworkAttestor:
     def stop(self):
         """Stop network attestation monitoring."""
         self._running = False
+        self._stop_event.set()
         if self._monitor_thread:
             self._monitor_thread.join(timeout=5.0)
             self._monitor_thread = None
@@ -238,7 +242,7 @@ class NetworkAttestor:
         """Background monitoring loop."""
         while self._running:
             try:
-                time.sleep(self.config.check_interval)
+                sleep_unless_stopped(self._stop_event, self.config.check_interval)
                 if not self._running:
                     break
 
@@ -615,10 +619,12 @@ class NetworkAttestor:
         # Log to event logger
         if self._event_logger:
             try:
+                from ..event_logger import EventType
                 self._event_logger.log_event(
-                    event_type="NETWORK_TRUST_CHANGE",
-                    details=f"Trust level changed from {old_level} to {new_level}",
+                    EventType.SECURITY_EVENT,
+                    f"Trust level changed from {old_level} to {new_level}",
                     metadata={
+                        'event': 'network_trust_change',
                         'old_level': old_level,
                         'new_level': new_level,
                         'reason': new.reason,
@@ -671,10 +677,12 @@ class NetworkAttestor:
 
         if self._event_logger:
             try:
+                from ..event_logger import EventType
                 self._event_logger.log_event(
-                    event_type="VPN_DISCONNECTED",
-                    details="VPN connection lost",
-                    metadata={'timestamp': datetime.utcnow().isoformat() + "Z"}
+                    EventType.SECURITY_EVENT,
+                    "VPN connection lost",
+                    metadata={'event': 'vpn_disconnected',
+                              'timestamp': datetime.utcnow().isoformat() + "Z"}
                 )
             except (AttributeError, TypeError, ValueError):
                 pass
@@ -685,10 +693,12 @@ class NetworkAttestor:
 
         if self._event_logger:
             try:
+                from ..event_logger import EventType
                 self._event_logger.log_event(
-                    event_type="NETWORK_CHANGE",
-                    details="Network fingerprint changed unexpectedly",
+                    EventType.SECURITY_EVENT,
+                    "Network fingerprint changed unexpectedly",
                     metadata={
+                        'event': 'network_change',
                         'old_gateway': self._baseline_fingerprint.gateway_mac if self._baseline_fingerprint else None,
                         'new_gateway': new_fingerprint.gateway_mac,
                         'timestamp': new_fingerprint.timestamp,

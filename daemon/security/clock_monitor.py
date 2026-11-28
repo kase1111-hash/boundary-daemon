@@ -18,6 +18,7 @@ Time-based attacks this protects against:
 import re
 import subprocess
 import threading
+from ..utils.sleep import sleep_unless_stopped
 import time
 import logging
 from dataclasses import dataclass, field
@@ -118,6 +119,7 @@ class ClockMonitor:
 
         self._state = ClockState()
         self._running = False
+        self._stop_event = threading.Event()  # set by stop() to wake the loop
         self._monitor_thread: Optional[threading.Thread] = None
         self._lock = threading.RLock()
 
@@ -139,6 +141,7 @@ class ClockMonitor:
             return
 
         self._running = True
+        self._stop_event.clear()
 
         # Set baselines
         self._baseline_monotonic = time.monotonic()
@@ -169,6 +172,7 @@ class ClockMonitor:
             return
 
         self._running = False
+        self._stop_event.set()
         if self._monitor_thread:
             self._monitor_thread.join(timeout=5.0)
 
@@ -182,8 +186,8 @@ class ClockMonitor:
             except Exception as e:
                 print(f"[CLOCK] Error in monitor loop: {e}")
 
-            # Use monotonic sleep to avoid manipulation
-            time.sleep(self.check_interval)
+            # Monotonic, wall-clock-proof sleep that stop() can interrupt
+            sleep_unless_stopped(self._stop_event, self.check_interval)
 
     def _check_clock(self):
         """Perform clock integrity check."""

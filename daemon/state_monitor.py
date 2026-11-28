@@ -1493,26 +1493,65 @@ class StateMonitor:
             'tpm': tpm
         }
 
+    # Shells whose "-c <command>" form counts as a shell escape
+    _SHELL_NAMES = frozenset({'sh', 'bash', 'dash', 'zsh', 'ksh', 'mksh', 'ash', 'fish', 'tcsh', 'csh'})
+    # Shell options that consume the following argument (e.g. bash -o pipefail -c ...)
+    _SHELL_OPTS_WITH_ARG = frozenset({'-o', '+o', '-O', '+O'})
+
+    @classmethod
+    def _is_shell_command_invocation(cls, argv: List[str]) -> bool:
+        """
+        True if argv runs a shell with an inline command (sh -c, bash -lc, ...).
+
+        Only the shell's own options are inspected: a '-c' passed to a script
+        (bash script.sh -c) is not an inline command.
+        """
+        if not argv:
+            return False
+        if os.path.basename(argv[0]).lstrip('-') not in cls._SHELL_NAMES:  # '-bash' = login shell
+            return False
+        skip_next = False
+        for arg in argv[1:]:
+            if skip_next:
+                skip_next = False
+                continue
+            if arg in cls._SHELL_OPTS_WITH_ARG:
+                skip_next = True
+                continue
+            if arg == '--' or not arg.startswith(('-', '+')):
+                return False  # end of options / first operand (a script path)
+            if not arg.startswith('--') and 'c' in arg[1:]:
+                return True
+        return False
+
     def _check_software(self) -> Dict:
         """Check software state for anomalies"""
+        from .utils.process_lineage import own_process_lineage
+
         external_endpoints = []
         suspicious_processes = []
         shell_escapes = 0
+        # The daemon and the processes that launched it (sudo, a service
+        # wrapper, the init system) are not anomalies.
+        own_lineage = own_process_lineage()
 
         # Check for processes that might indicate external model usage
         try:
             for proc in psutil.process_iter(['name', 'cmdline']):
                 try:
-                    cmdline = ' '.join(proc.info['cmdline'] or [])
+                    if proc.pid in own_lineage:
+                        continue
+                    argv = proc.info['cmdline'] or []
+                    cmdline = ' '.join(argv)
 
                     # Look for OpenAI, Anthropic, or other API endpoints
                     if any(endpoint in cmdline.lower() for endpoint in
                            ['openai', 'anthropic', 'api.claude', 'api.openai']):
                         external_endpoints.append(proc.info['name'])
 
-                    # Look for suspicious shell activity
-                    if any(cmd in cmdline.lower() for cmd in
-                           ['bash -c', 'sh -c', 'eval', 'exec']):
+                    # Look for shells running inline commands. (A substring match
+                    # on 'exec'/'eval' counted every /usr/libexec/* daemon.)
+                    if self._is_shell_command_invocation(argv):
                         shell_escapes += 1
 
                     # Look for privilege escalation attempts

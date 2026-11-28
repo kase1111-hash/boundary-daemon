@@ -362,8 +362,9 @@ class PIIFilter:
             try:
                 from daemon.event_logger import EventType
                 self._event_logger.log_event(
-                    event_type=EventType.VIOLATION,
-                    data={
+                    EventType.VIOLATION,
+                    f"PII filter bypass attempt via {method}: {details}",
+                    metadata={
                         'event': 'pii_filter_bypass_attempt',
                         'method': method,
                         'details': details,
@@ -411,8 +412,9 @@ class PIIFilter:
                 try:
                     from daemon.event_logger import EventType
                     self._event_logger.log_event(
-                        event_type=EventType.POLICY_DECISION,
-                        data={
+                        EventType.POLICY_DECISION,
+                        f"PII filtering disabled: {reason}",
+                        metadata={
                             'event': 'pii_filter_disabled',
                             'reason': reason,
                             'timestamp': datetime.utcnow().isoformat() + "Z"
@@ -675,9 +677,9 @@ class PIIFilter:
                 details = f"PII detected: {len(result.entities_found)} entities in {result.context.value}"
 
             self._event_logger.log_event(
-                event_type=event_type,
-                data={
-                    'details': details,
+                event_type,
+                details,
+                metadata={
                     'action': result.action_taken.value,
                     'context': result.context.value,
                     'mode': mode,

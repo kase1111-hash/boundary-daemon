@@ -730,11 +730,13 @@ class SIEMIntegration:
         if self._event_logger:
             try:
                 from daemon.event_logger import EventType
+                record = event.to_dict()
                 self._event_logger.log_event(
-                    event_type=EventType.SECURITY_VIOLATION
-                        if event.severity >= SecurityEventSeverity.HIGH
-                        else EventType.SECURITY_EVENT,
-                    data=event.to_dict()
+                    EventType.SECURITY_VIOLATION
+                    if event.severity >= SecurityEventSeverity.HIGH
+                    else EventType.SECURITY_EVENT,
+                    event.message or event.event_type or 'Security event',
+                    metadata=record,
                 )
             except (ImportError, AttributeError):
                 pass

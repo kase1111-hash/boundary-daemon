@@ -553,7 +553,10 @@ class DaemonIntegrityProtector:
         if not self._manifest:
             raise ValueError("No manifest to save")
 
-        save_path = os.path.realpath(path) if path else self.config.manifest_path
+        # Resolve both sides the same way: comparing the raw configured path with
+        # its realpath rejected every relative --manifest (and any symlinked
+        # path) as "path traversal", so `daemon_integrity create` always failed.
+        save_path = os.path.realpath(path or self.config.manifest_path)
         # SECURITY: Validate against path traversal
         allowed_base = os.path.realpath(os.path.dirname(self.config.manifest_path))
         default_manifest = os.path.realpath(self.config.manifest_path)

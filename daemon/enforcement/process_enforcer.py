@@ -230,6 +230,8 @@ class ProcessEnforcer:
         self._watchdog_thread: Optional[threading.Thread] = None
         self._watchdog_running = False
         self._saved_iptables_rules: Optional[str] = None  # For emergency lockdown restoration
+        # Docker-style seccomp profile for the current mode (None in OPEN)
+        self._active_seccomp_profile: Optional[Dict[str, Any]] = None
 
         # Verify capabilities (cross-platform)
         if IS_WINDOWS:
@@ -339,6 +341,11 @@ class ProcessEnforcer:
         """Get the active container runtime"""
         return self._container_runtime
 
+    def get_active_seccomp_profile(self) -> Optional[Dict[str, Any]]:
+        """Docker-style seccomp profile for the current mode, or None in OPEN mode."""
+        with self._lock:
+            return self._active_seccomp_profile
+
     def enforce_mode(self, mode, reason: str = "") -> Tuple[bool, str]:
         """
         Apply process isolation for the given boundary mode.
@@ -394,6 +401,7 @@ class ProcessEnforcer:
         """OPEN mode: No process restrictions"""
         # Remove any active seccomp profiles
         self._remove_seccomp_profile("boundary_open")
+        self._active_seccomp_profile = None
         logger.info("Process enforcement: OPEN mode - no restrictions")
 
     def _apply_restricted_mode(self):
@@ -538,10 +546,19 @@ class ProcessEnforcer:
 
     def _install_seccomp_profile(self, profile: Dict):
         """
-        Install and APPLY seccomp profile.
+        Install the mode's seccomp profile for workloads launched under it.
 
-        SECURITY: Writes profile to disk for audit/persistence, then applies
-        the BPF filter via SeccompFilter to actually constrain syscalls.
+        The profile is written (OCI/Docker JSON) for container runtimes and
+        recorded as the active profile; sandboxed processes get their syscall
+        filter from daemon.sandbox, which applies one to each child it starts.
+
+        SECURITY: The filter is deliberately NOT installed on the daemon
+        process. Seccomp filters are irreversible and inherited by every thread
+        created afterwards, and these profiles deny clone/fork/execve (and, from
+        AIRGAP up, socket/accept/sendmsg). Installing one on the calling thread
+        left the daemon unable to run nft/iptables for later mode changes
+        (including LOCKDOWN), blinded the state monitor, and made the API unable
+        to send replies.
         """
         if not self._has_root:
             logger.warning("Seccomp enforcement requires root privileges - skipping")
@@ -571,18 +588,20 @@ class ProcessEnforcer:
             except OSError as e:
                 logger.warning(f"Failed to install seccomp profile: {e}")
 
-        # Actually apply the seccomp filter to constrain syscalls
+        # Validate that the profile converts into a loadable filter, so a broken
+        # profile fails here (fail-closed -> LOCKDOWN) rather than when a
+        # sandbox later tries to use it.
         try:
             from ..sandbox.seccomp_filter import SeccompFilter
-            seccomp = SeccompFilter()
-            seccomp.load_profile(self._to_seccomp_profile(profile))
-            seccomp.apply()
-            logger.info(f"Seccomp filter applied: {profile_name}")
+            SeccompFilter().load_profile(self._to_seccomp_profile(profile))
         except ImportError:
-            logger.warning("SeccompFilter not available - syscall filtering not applied")
+            logger.warning("SeccompFilter not available - profile not validated")
         except Exception as e:
-            logger.error(f"Failed to apply seccomp filter: {e}")
+            logger.error(f"Invalid seccomp profile {profile_name}: {e}")
             raise  # Fail-closed: enforcement failure should trigger lockdown
+
+        self._active_seccomp_profile = profile
+        logger.info(f"Seccomp profile active for sandboxed workloads: {profile_name}")
 
     def _remove_seccomp_profile(self, name: str):
         """Remove a seccomp profile securely"""

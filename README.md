@@ -245,17 +245,40 @@ Status key: **Complete** = tested with full call chains, **Requires Root** = nee
 # Install dependencies
 pip install -r requirements.txt
 
-# Start daemon in OPEN mode
-python daemon/boundary_daemon.py
+# Start the daemon in OPEN mode. --dev-mode accepts an unsigned, auto-generated
+# integrity manifest; without it the daemon refuses to start until a signed
+# manifest exists (see "Production integrity manifest" below).
+python -m daemon --dev-mode
 
 # Or start in AIRGAP mode
-python daemon/boundary_daemon.py --mode=airgap
+python -m daemon --dev-mode --mode=airgap
 
-# Check status
+# Check status (no token needed)
 ./boundaryctl status
 
+# State-changing commands need an API token. On first start the daemon writes
+# an encrypted bootstrap admin token (valid 24h); decrypt it into a 0600 file:
+./authctl decrypt config/bootstrap_token.enc    # prints the token
+(umask 077; echo '<token>' > ~/.boundary-token)
+
 # Change mode
-./boundaryctl set-mode restricted --reason "Starting work session"
+./boundaryctl --token-file ~/.boundary-token set-mode restricted --reason "Starting work session"
+
+# Stop: Ctrl+C, or SIGTERM (e.g. systemctl stop)
+```
+
+### Production integrity manifest
+
+Without `--dev-mode` the daemon verifies its own code against a signed manifest
+at startup (`config/manifest.json`, signed with `config/signing.key`) and exits
+if it is missing or does not match. Create it after installing or upgrading:
+
+```bash
+python -m daemon.security.daemon_integrity generate-key --output config/signing.key
+python -m daemon.security.daemon_integrity create --key config/signing.key \
+    --manifest config/manifest.json --version 1.0.0b1
+python -m daemon.security.daemon_integrity verify --key config/signing.key \
+    --manifest config/manifest.json
 ```
 
 ## Boundary Modes

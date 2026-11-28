@@ -14,7 +14,7 @@ from typing import Optional, Callable, Dict, Any, List
 from dataclasses import dataclass
 from datetime import datetime
 
-from .policy_engine import MemoryClass, BoundaryMode
+from .policy_engine import MemoryClass, BoundaryMode, Operator
 from .event_logger import EventType
 
 # Import message checking components
@@ -810,7 +810,13 @@ class CeremonyManager:
         Returns:
             (success, message)
         """
-        if not self.daemon.lockdown_manager.is_in_lockdown():
+        # LOCKDOWN can be entered without a tripwire (e.g. an enforcement
+        # failure), so the policy engine's mode is the authority here.
+        in_lockdown = (
+            self.daemon.policy_engine.get_current_mode() == BoundaryMode.LOCKDOWN
+            or self.daemon.lockdown_manager.is_in_lockdown()
+        )
+        if not in_lockdown:
             return (False, "System is not in lockdown")
 
         # Initiate ceremony
@@ -822,17 +828,15 @@ class CeremonyManager:
         if not success:
             return (False, message)
 
-        # Release lockdown
-        operator = "ceremony_override"
-        self.daemon.lockdown_manager.release_lockdown(operator, reason)
-
-        # Transition to RESTRICTED mode (safe default)
-        from policy_engine import Operator
-        self.daemon.policy_engine.transition_mode(
+        # Transition to RESTRICTED mode (safe default). The daemon's transition
+        # callback clears the lockdown record once the mode has left LOCKDOWN.
+        success, msg = self.daemon.policy_engine.transition_mode(
             BoundaryMode.RESTRICTED,
             Operator.HUMAN,
             f"Lockdown released via ceremony: {reason}"
         )
+        if not success:
+            return (False, msg)
 
         return (True, "Lockdown released, transitioned to RESTRICTED mode")
 
@@ -863,7 +867,6 @@ class CeremonyManager:
             return (False, message)
 
         # Execute mode change
-        from policy_engine import Operator
         success, msg = self.daemon.policy_engine.transition_mode(
             target_mode,
             Operator.HUMAN,

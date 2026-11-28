@@ -13,6 +13,7 @@ Features:
 
 import time
 import threading
+from .utils.sleep import sleep_unless_stopped
 import logging
 from dataclasses import dataclass, field
 from typing import Optional, Dict, List, Callable
@@ -182,6 +183,7 @@ class HealthMonitor:
 
         # State
         self._running = False
+        self._stop_event = threading.Event()  # set by stop() to wake the loops
         self._check_thread: Optional[threading.Thread] = None
         self._heartbeat_thread: Optional[threading.Thread] = None
         self._lock = threading.Lock()
@@ -246,6 +248,7 @@ class HealthMonitor:
             return
 
         self._running = True
+        self._stop_event.clear()
         self._start_time = time.time()
         self._last_heartbeat = time.time()
 
@@ -262,6 +265,7 @@ class HealthMonitor:
     def stop(self):
         """Stop health monitoring and join threads."""
         self._running = False
+        self._stop_event.set()
         if self._heartbeat_thread:
             self._heartbeat_thread.join(timeout=5.0)
         if self._check_thread:
@@ -281,17 +285,17 @@ class HealthMonitor:
         """Internal heartbeat loop"""
         while self._running:
             self.heartbeat()
-            time.sleep(self.config.heartbeat_interval)
+            sleep_unless_stopped(self._stop_event, self.config.heartbeat_interval)
 
     def _check_loop(self):
         """Main health check loop"""
         while self._running:
             try:
                 self._run_health_checks()
-                time.sleep(self.config.check_interval)
+                sleep_unless_stopped(self._stop_event, self.config.check_interval)
             except Exception as e:
                 logger.error(f"Error in health check loop: {e}")
-                time.sleep(self.config.check_interval)
+                sleep_unless_stopped(self._stop_event, self.config.check_interval)
 
     def _run_health_checks(self):
         """Run all registered health checks"""
