@@ -461,8 +461,13 @@ class CgroupManager:
             pass
         return []
 
-    def _kill_processes(self, cgroup_path: Path, sig: int = signal.SIGKILL) -> None:
-        """Kill all processes in a cgroup."""
+    def _kill_processes(self, cgroup_path: Path, sig: Optional[int] = None) -> None:
+        """Kill all processes in a cgroup (SIGKILL unless another signal is given)."""
+        # Resolved here, not as a default argument: signal.SIGKILL does not
+        # exist on Windows, and a default is evaluated when the module is
+        # imported, which made `import daemon` fail there.
+        if sig is None:
+            sig = signal.SIGKILL
         # Try cgroup.kill if available (Linux 5.14+)
         kill_file = cgroup_path / 'cgroup.kill'
         if kill_file.exists():
