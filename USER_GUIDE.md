@@ -52,6 +52,22 @@ The Boundary Daemon (Agent Smith) is a trust boundary enforcement system that mo
 
 2. **Clone or download** the repository
 
+3. **Start the daemon and the dashboard** by double-clicking `run.bat`, or from a command prompt:
+   ```batch
+   run.bat
+   ```
+   It offers to install the Python packages the daemon needs, starts the daemon in OPEN mode,
+   opens the dashboard, and stops the daemon when you close the dashboard (press `q`).
+   `run.bat trusted` starts in another mode. The daemon's own output goes to `logs\daemon.log`.
+
+   - It does not need Administrator rights: on Windows the daemon monitors and logs, and does
+     not block anything.
+   - The dashboard needs the `windows-curses` package, which is published per Python version
+     (3.14 and older at the time of writing). If your Python is newer, `run.bat` says so and
+     tells you how to start it with another installed version.
+
+To build a standalone executable instead of running from source:
+
 3. **Build the executable**:
    ```batch
    build.bat

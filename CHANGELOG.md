@@ -7,7 +7,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- `run.bat` no longer restarts itself as Administrator. Nothing the daemon does on Windows needs
+  it: the daemon monitors and logs there, and `daemon/enforcement/windows_firewall.py` is not
+  used by it. The launcher says so when it is started elevated.
+- `run.bat` starts the daemon in OPEN mode instead of TRUSTED, like the README quick start;
+  `run.bat trusted` (or any other mode) selects another.
+- The daemon handles Ctrl+Break (`SIGBREAK`) on Windows like Ctrl+C: an orderly `stop()` instead of
+  being killed. The launcher uses it to stop the daemon.
+
 ### Fixed
+
+Found by running the daemon and `run.bat` with Windows Python under Wine; regression tests are in
+`tests/test_runtime_regressions.py` and `tests/test_launcher.py`. Not yet run on Windows itself.
+
+- **`python -m daemon` could not start on Windows.** `daemon/sandbox/cgroups.py` used
+  `signal.SIGKILL`, which Windows does not have, as a default argument, so importing the `daemon`
+  package raised `AttributeError`.
+- **`run.bat` never got the daemon running.** It started the daemon without `--dev-mode`, so a
+  source checkout (no signed manifest) exited with "Manifest missing"; it only looked for `python`
+  on `PATH`, which the python.org installer does not set by default; it did not install the
+  dependencies or `windows-curses`; its check for a failed start never fired (`%errorlevel%` was
+  expanded before the check ran); and it stopped the daemon by window title rather than by process.
+  It is now a thin wrapper around `scripts/launcher.py`, which installs what is missing (asking
+  first), starts the daemon, waits for its API, opens the dashboard, and stops the daemon when the
+  dashboard closes. The daemon's output goes to `logs/daemon.log`.
+- **`pip install -r requirements.txt` fails on Windows with Python 3.13 or newer** unless a C
+  compiler is installed: `yara-python==4.5.1` has no prebuilt package for those versions, and when
+  one requirement fails pip installs none of them. The launcher falls back to installing the
+  requirements one at a time and skips optional ones that cannot be installed (the daemon already
+  runs without YARA). `build.bat` still uses the plain `pip install -r`.
+- **The daemon ran without its API when started as a script on Python 3.13** (`python
+  run_daemon.py`): `boundary_daemon.py` used `importlib.util` after only `import importlib`, which
+  works only if something else has imported the submodule, as `python -m` does. It logged "API
+  server module loading failed" and `boundaryctl` and the dashboard had nothing to connect to.
 
 Found by running the daemon end to end (CLI, real nftables, real signals) rather than through
 unit tests; each has a regression test in `tests/test_runtime_regressions.py`.

@@ -16,7 +16,11 @@ import threading
 from datetime import datetime
 from typing import Any, Dict, Optional, Tuple
 import logging
-import importlib
+# The submodule, not just the package: `import importlib` alone does not load
+# importlib.util, and _load_api_server_module() then failed with AttributeError
+# (so the daemon ran without its API) unless something else had imported it,
+# as `python -m` happens to.
+import importlib.util
 import hashlib as _hashlib_for_verify
 
 # Import core components
@@ -1527,6 +1531,11 @@ class BoundaryDaemon:
         # Setup signal handlers
         signal.signal(signal.SIGINT, self._signal_handler)
         signal.signal(signal.SIGTERM, self._signal_handler)
+        # Windows: Ctrl+Break is the only console signal one process can send
+        # to another, so it is how a launcher asks for an orderly shutdown.
+        # Unhandled, it kills the process without running stop().
+        if hasattr(signal, 'SIGBREAK'):
+            signal.signal(signal.SIGBREAK, self._signal_handler)
 
         # Register callbacks
         self._setup_callbacks()

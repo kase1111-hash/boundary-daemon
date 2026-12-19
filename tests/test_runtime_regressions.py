@@ -673,3 +673,65 @@ class TestIntegrityManifestCreation:
         protector.create_manifest('test')
         protector.save_manifest()
         assert (tmp_path / 'config' / 'manifest.json').exists()
+
+
+# ---------------------------------------------------------------------------
+# Starting on Windows (found by running the daemon with Windows Python)
+# ---------------------------------------------------------------------------
+
+def run_python(code: str) -> subprocess.CompletedProcess:
+    """Run a snippet in a fresh interpreter started from the repository root."""
+    return subprocess.run([sys.executable, '-c', textwrap.dedent(code)], cwd=str(REPO_ROOT),
+                          capture_output=True, text=True, timeout=120)
+
+
+class TestWindowsStartup:
+    def test_package_imports_without_sigkill(self):
+        """Windows has no signal.SIGKILL. cgroups.py used it as a default argument,
+        which is evaluated on import, so `python -m daemon` died with AttributeError
+        before doing anything."""
+        result = run_python('''
+            import signal
+            del signal.SIGKILL
+            import daemon.sandbox.cgroups
+        ''')
+        assert result.returncode == 0, result.stderr
+
+    def test_cgroup_processes_are_still_killed_with_sigkill(self, tmp_path):
+        from daemon.sandbox.cgroups import CgroupManager
+
+        manager = CgroupManager.__new__(CgroupManager)
+        with patch.object(CgroupManager, 'get_processes', return_value=[4242]), \
+                patch('daemon.sandbox.cgroups.os.kill') as kill:
+            manager._kill_processes(tmp_path)
+        kill.assert_called_once_with(4242, signal.SIGKILL)
+
+    def test_api_server_loads_when_started_as_a_script(self):
+        """boundary_daemon did `import importlib` and then used importlib.util, which
+        exists only if something else imported it. `python -m` does; `python
+        run_daemon.py` on Python 3.13 does not, so the daemon logged "API server
+        module loading failed" and ran with no API for boundaryctl or the dashboard
+        to connect to."""
+        result = run_python('''
+            import daemon.boundary_daemon as bd
+            server_class, available = bd._load_api_server_module()
+            assert available and server_class is not None, "API server module did not load"
+        ''')
+        assert result.returncode == 0, result.stderr
+
+    def test_ctrl_break_requests_an_orderly_shutdown(self, tmp_path, monkeypatch):
+        """Ctrl+Break is the only console signal one Windows process can send to
+        another, and it is how the launcher behind run.bat stops the daemon.
+        Unhandled, it killed the daemon without running stop()."""
+        import daemon.boundary_daemon as bd
+
+        registered = {}
+        monkeypatch.setattr(signal, 'SIGBREAK', 21, raising=False)  # its value on Windows
+        monkeypatch.setattr(signal, 'signal', lambda sig, handler: registered.__setitem__(sig, handler))
+        d = bd.BoundaryDaemon(log_dir=str(tmp_path / 'logs'), initial_mode=BoundaryMode.OPEN,
+                              skip_integrity_check=True, dev_mode=True)
+
+        assert registered[21] == d._signal_handler
+        d._shutdown_requested = False
+        registered[21](21, None)
+        assert d._shutdown_requested is True
